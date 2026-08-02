@@ -3092,6 +3092,7 @@ def run_conversation(
                         }
                 
                 # Track actual token usage from response for context management
+                _model_call_estimated_cost_usd = None
                 if hasattr(response, 'usage') and response.usage:
                     canonical_usage = normalize_usage(
                         response.usage,
@@ -3239,6 +3240,11 @@ def run_conversation(
                             agent.session_estimated_cost_usd += float(_moa_ref_cost)
                         except (TypeError, ValueError):  # pragma: no cover - defensive
                             pass
+                    if cost_result.amount_usd is not None or _moa_ref_cost is not None:
+                        _model_call_estimated_cost_usd = (
+                            float(cost_result.amount_usd or 0.0)
+                            + float(_moa_ref_cost or 0.0)
+                        )
                     agent.session_cost_status = cost_result.status
                     agent.session_cost_source = cost_result.source
 
@@ -5503,6 +5509,25 @@ def run_conversation(
                     )
                     _assistant_text = assistant_message.content or ""
                     _api_ended_at = api_start_time + api_duration
+                    _post_usage = agent._usage_summary_for_api_request_hook(response)
+                    if (
+                        isinstance(_post_usage, dict)
+                        and _model_call_estimated_cost_usd is not None
+                    ):
+                        _post_usage["estimated_cost_usd"] = _model_call_estimated_cost_usd
+                    _post_response = agent._api_response_payload_for_hook(
+                        response,
+                        assistant_message,
+                        finish_reason=finish_reason,
+                    )
+                    if (
+                        isinstance(_post_response, dict)
+                        and isinstance(_post_response.get("usage"), dict)
+                        and _model_call_estimated_cost_usd is not None
+                    ):
+                        _post_response["usage"]["estimated_cost_usd"] = (
+                            _model_call_estimated_cost_usd
+                        )
                     _post_api_payload = dict(
                         task_id=effective_task_id,
                         turn_id=turn_id,
@@ -5520,12 +5545,8 @@ def run_conversation(
                         finish_reason=finish_reason,
                         message_count=len(api_messages),
                         response_model=getattr(response, "model", None),
-                        response=agent._api_response_payload_for_hook(
-                            response,
-                            assistant_message,
-                            finish_reason=finish_reason,
-                        ),
-                        usage=agent._usage_summary_for_api_request_hook(response),
+                        response=_post_response,
+                        usage=_post_usage,
                         assistant_message=assistant_message,
                         assistant_content_chars=len(_assistant_text),
                         assistant_tool_call_count=len(_assistant_tool_calls),
