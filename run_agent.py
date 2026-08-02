@@ -2734,6 +2734,43 @@ class AIAgent:
             }
         )
 
+    def _emit_model_status_event(self, event_type: str, payload: Dict[str, Any]) -> None:
+        """Emit one backward-compatible structured model lifecycle event."""
+        callback = self.status_callback
+        if callback is None:
+            return
+        try:
+            callback(event_type, self._sanitize_hook_payload(payload))
+        except Exception:
+            logging.debug("status_callback failed for %s", event_type, exc_info=True)
+
+    def _emit_model_first_token(
+        self,
+        *,
+        api_request_id: str,
+        api_call_count: int,
+        api_start_time: float,
+    ) -> None:
+        """Emit first-token evidence once even when stream callbacks race."""
+        with self._model_status_lock:
+            if api_request_id in self._model_first_token_requests:
+                return
+            self._model_first_token_requests.add(api_request_id)
+        now = time.time()
+        self._emit_model_status_event(
+            "model.first_token",
+            {
+                "api_request_id": api_request_id,
+                "call_sequence": api_call_count,
+                "model": self.model,
+                "provider": self.provider,
+                "api_mode": self.api_mode,
+                "started_at": api_start_time,
+                "ended_at": now,
+                "duration_ms": max(0, int((now - api_start_time) * 1000)),
+            },
+        )
+
     def _invoke_api_request_error_hook(
         self,
         *,
@@ -2757,11 +2794,12 @@ class AIAgent:
         try:
             from hermes_cli import lifecycle as _lifecycle
 
-            if not _lifecycle.has_hook("api_request_error"):
+            has_listener = _lifecycle.has_hook("api_request_error")
+            if not has_listener and self.status_callback is None:
                 return
             ended_at = time.time()
-            _lifecycle.invoke_hook(
-                "api_request_error",
+            request = self._api_request_payload_for_hook(api_kwargs)
+            payload = dict(
                 task_id=task_id,
                 turn_id=turn_id,
                 api_request_id=api_request_id,
@@ -2784,7 +2822,19 @@ class AIAgent:
                     "type": error_type,
                     "message": error_message,
                 },
-                request=self._api_request_payload_for_hook(api_kwargs),
+                request=request,
+            )
+            if has_listener:
+                _lifecycle.invoke_hook("api_request_error", **payload)
+            self._emit_model_status_event(
+                "model.failed",
+                {
+                    **payload,
+                    "call_sequence": api_call_count,
+                    "duration_ms": max(0, int((ended_at - api_start_time) * 1000)),
+                    "attempt": max(1, int(retry_count or 0) + 1),
+                    "error_classification": reason,
+                },
             )
         except Exception:
             pass
