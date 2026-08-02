@@ -1330,7 +1330,8 @@ def run_conversation(
                         has_hook,
                         invoke_hook as _invoke_hook,
                     )
-                    if has_hook("pre_api_request"):
+                    _has_pre_api_hook = has_hook("pre_api_request")
+                    if _has_pre_api_hook or agent.status_callback is not None:
                         request_messages = api_kwargs.get("messages")
                         if not isinstance(request_messages, list):
                             request_messages = api_kwargs.get("input")
@@ -1353,8 +1354,7 @@ def run_conversation(
                         # provider client.  New consumers should read the
                         # sanitised view from ``request["body"]["messages"]``.
                         _request_payload = agent._api_request_payload_for_hook(api_kwargs)
-                        _invoke_hook(
-                            "pre_api_request",
+                        _pre_api_payload = dict(
                             task_id=effective_task_id,
                             turn_id=turn_id,
                             api_request_id=api_request_id,
@@ -1379,6 +1379,17 @@ def run_conversation(
                             middleware_trace=list(_llm_middleware_trace),
                             request=_request_payload,
                         )
+                        if _has_pre_api_hook:
+                            _invoke_hook("pre_api_request", **_pre_api_payload)
+                        agent._emit_model_status_event(
+                            "model.started",
+                            {
+                                **_pre_api_payload,
+                                "call_sequence": api_call_count,
+                                "duration_ms": 0,
+                                "attempt": max(1, retry_count + 1),
+                            },
+                        )
                 except Exception:
                     pass
 
@@ -1398,6 +1409,11 @@ def run_conversation(
                 # support it.
                 def _stop_spinner():
                     nonlocal thinking_spinner
+                    agent._emit_model_first_token(
+                        api_request_id=api_request_id,
+                        api_call_count=api_call_count,
+                        api_start_time=api_start_time,
+                    )
                     if thinking_spinner:
                         thinking_spinner.stop("")
                         thinking_spinner = None
@@ -4476,14 +4492,14 @@ def run_conversation(
                     has_hook,
                     invoke_hook as _invoke_hook,
                 )
-                if has_hook("post_api_request"):
+                _has_post_api_hook = has_hook("post_api_request")
+                if _has_post_api_hook or agent.status_callback is not None:
                     _assistant_tool_calls = (
                         getattr(assistant_message, "tool_calls", None) or []
                     )
                     _assistant_text = assistant_message.content or ""
                     _api_ended_at = api_start_time + api_duration
-                    _invoke_hook(
-                        "post_api_request",
+                    _post_api_payload = dict(
                         task_id=effective_task_id,
                         turn_id=turn_id,
                         api_request_id=api_request_id,
@@ -4509,6 +4525,17 @@ def run_conversation(
                         assistant_message=assistant_message,
                         assistant_content_chars=len(_assistant_text),
                         assistant_tool_call_count=len(_assistant_tool_calls),
+                    )
+                    if _has_post_api_hook:
+                        _invoke_hook("post_api_request", **_post_api_payload)
+                    agent._emit_model_status_event(
+                        "model.completed",
+                        {
+                            **_post_api_payload,
+                            "call_sequence": api_call_count,
+                            "duration_ms": max(0, int(api_duration * 1000)),
+                            "attempt": max(1, retry_count + 1),
+                        },
                     )
             except Exception:
                 pass
