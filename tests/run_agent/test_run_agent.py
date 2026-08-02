@@ -2908,6 +2908,13 @@ class TestRunConversation:
         agent.client.chat.completions.create.return_value = _mock_response(
             content="Traceable answer",
             finish_reason="stop",
+            usage={
+                "prompt_tokens": 11,
+                "completion_tokens": 7,
+                "total_tokens": 18,
+                "prompt_tokens_details": SimpleNamespace(cached_tokens=3),
+                "completion_tokens_details": SimpleNamespace(reasoning_tokens=2),
+            },
         )
         events = []
         agent.status_callback = lambda event_type, payload: events.append(
@@ -2935,6 +2942,10 @@ class TestRunConversation:
         assert completed["duration_ms"] >= 0
         assert completed["finish_reason"] == "stop"
         assert completed["response"]["assistant_message"]["content"] == "Traceable answer"
+        assert completed["usage"]["input_tokens"] == 8
+        assert completed["usage"]["output_tokens"] == 7
+        assert completed["usage"]["cache_read_tokens"] == 3
+        assert completed["usage"]["reasoning_tokens"] == 2
 
     def test_model_first_token_status_is_thread_safe_and_once(self, agent):
         events = []
