@@ -2903,6 +2903,61 @@ class TestRunConversation:
         assert result is failed_result
         assert order == ["logical", "metrics"]
 
+    def test_structured_model_status_events_are_backward_compatible(self, agent):
+        self._setup_agent(agent)
+        agent.client.chat.completions.create.return_value = _mock_response(
+            content="Traceable answer",
+            finish_reason="stop",
+        )
+        events = []
+        agent.status_callback = lambda event_type, payload: events.append(
+            (event_type, payload)
+        )
+
+        with (
+            patch("hermes_cli.lifecycle.has_hook", return_value=False),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("trace this request")
+
+        assert result["final_response"] == "Traceable answer"
+        assert [event_type for event_type, _ in events] == [
+            "model.started",
+            "model.completed",
+        ]
+        started = events[0][1]
+        completed = events[1][1]
+        assert started["call_sequence"] == 1
+        assert started["request"]["body"]["messages"][-1]["content"] == "trace this request"
+        assert completed["call_sequence"] == 1
+        assert completed["duration_ms"] >= 0
+        assert completed["finish_reason"] == "stop"
+        assert completed["response"]["assistant_message"]["content"] == "Traceable answer"
+
+    def test_model_first_token_status_is_thread_safe_and_once(self, agent):
+        events = []
+        agent.status_callback = lambda event_type, payload: events.append(
+            (event_type, payload)
+        )
+
+        agent._emit_model_first_token(
+            api_request_id="api-1",
+            api_call_count=2,
+            api_start_time=time.time() - 0.01,
+        )
+        agent._emit_model_first_token(
+            api_request_id="api-1",
+            api_call_count=2,
+            api_start_time=time.time() - 0.01,
+        )
+
+        assert len(events) == 1
+        assert events[0][0] == "model.first_token"
+        assert events[0][1]["call_sequence"] == 2
+        assert events[0][1]["duration_ms"] >= 0
+
     def test_api_request_error_hook_skips_payload_work_without_listener(self, agent, monkeypatch):
         payload_built = False
         hook_called = False
