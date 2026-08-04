@@ -2854,6 +2854,11 @@ class AIAgent:
             },
         )
 
+    def _complete_model_status_request(self, api_request_id: str) -> None:
+        """Release per-request first-token state after a terminal event."""
+        with self._model_status_lock:
+            self._model_first_token_requests.discard(api_request_id)
+
     def _invoke_api_request_error_hook(
         self,
         *,
@@ -2921,6 +2926,8 @@ class AIAgent:
             )
         except Exception:
             pass
+        finally:
+            self._complete_model_status_request(api_request_id)
 
     def _dump_api_request_debug(
         self,

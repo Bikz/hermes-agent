@@ -2969,6 +2969,16 @@ class TestRunConversation:
         assert events[0][1]["call_sequence"] == 2
         assert events[0][1]["duration_ms"] >= 0
 
+        agent._complete_model_status_request("api-1")
+        agent._emit_model_first_token(
+            api_request_id="api-1",
+            api_call_count=3,
+            api_start_time=time.time() - 0.01,
+        )
+
+        assert len(events) == 2
+        assert events[1][1]["call_sequence"] == 3
+
     def test_api_request_error_hook_skips_payload_work_without_listener(self, agent, monkeypatch):
         payload_built = False
         hook_called = False
@@ -5989,4 +5999,3 @@ class TestMemoryContextSanitization:
         assert "memory-context" not in result.lower()
         assert "stale observation" not in result
         assert "how is the honcho working" in result
-

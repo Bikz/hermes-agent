@@ -5739,6 +5739,8 @@ def run_conversation(
                     )
             except Exception:
                 pass
+            finally:
+                agent._complete_model_status_request(api_request_id)
 
             # Handle assistant response
             if assistant_message.content and not agent.quiet_mode:

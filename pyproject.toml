@@ -83,8 +83,8 @@ dependencies = [
   # and GHSA-qccp-gfcp-xxvc (header leak across origins).
   "urllib3>=2.7.0,<3",
   # cryptography is pulled in transitively by PyJWT[crypto]; pin it explicitly
-  # so the WeCom/Weixin crypto paths can't drift below the CVE-fixed floor.
-  "cryptography==48.0.1",  # CVE-2026-39892, CVE-2026-34073, GHSA-537c-gmf6-5ccf; ==48.0.1 (not 49.x): msal and alibabacloud-tea-openapi cap <49, hindsight-api-slim needs >=48.0.1
+  # so the WeCom/Weixin crypto paths cannot drift below the CVE-fixed floor.
+  "cryptography==50.0.0",  # CVE-2026-69247/69248/69249
   # Windows has no IANA tzdata shipped with the OS, so Python's ``zoneinfo``
   # (PEP 615) raises ``ZoneInfoNotFoundError`` for every non-UTC timezone
   # out of the box.  ``tzdata`` ships the Olson database as a data package
@@ -278,7 +278,10 @@ termux-all = [
   "hermes-agent[web]",
   "hermes-agent[pty]",
 ]
-dingtalk = ["dingtalk-stream==0.24.3", "alibabacloud-dingtalk==2.2.42", "qrcode==7.4.2"]
+# tea-openapi 0.4.x caps cryptography below the security-fixed 50.0.0.
+# DingTalk supports 0.3.16, so keep that compatible release explicit until
+# Alibaba publishes a newer client whose metadata accepts cryptography 50.
+dingtalk = ["dingtalk-stream==0.24.3", "alibabacloud-dingtalk==2.2.54", "alibabacloud-tea-openapi==0.3.16", "qrcode==7.4.2"]
 feishu = ["lark-oapi==1.6.8", "qrcode==7.4.2"]
 google = [
   # Required by the google-workspace skill (Gmail, Calendar, Drive, Contacts,
@@ -359,7 +362,7 @@ override-dependencies = [
   "pynacl>=1.6,<1.7",
 ]
 exclude-newer = "14 days"
-exclude-newer-package = { vercel = false, nemo-relay = false, huggingface_hub = false }
+exclude-newer-package = { vercel = false, nemo-relay = false, huggingface_hub = false, cryptography = false, alibabacloud-dingtalk = false }
 
 [tool.setuptools]
 # Top-level single-file modules (not packages). Without this, uv2nix's
