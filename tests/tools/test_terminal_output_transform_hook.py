@@ -133,6 +133,24 @@ def test_terminal_output_transform_still_runs_strip_and_redact(monkeypatch, tmp_
     assert "***" in result["output"]
 
 
+def test_terminal_output_redacts_config_key_values(monkeypatch, tmp_path):
+    # Ensure redaction is active regardless of host HERMES_REDACT_SECRETS state
+    # or collection-time import order (the module snapshots env at import).
+    monkeypatch.setattr("agent.redact._REDACT_ENABLED", True)
+
+    output = (
+        "spring.datasource.url=jdbc:mysql://localhost/db\n"
+        "spring.datasource.password=MySecret123\n"
+        "db-password: othersecret\n"
+    )
+    result, _mock_env = _run_terminal(monkeypatch, tmp_path, output=output)
+
+    assert "spring.datasource.password=" in result["output"]
+    assert "db-password:" in result["output"]
+    assert "MySecret123" not in result["output"]
+    assert "othersecret" not in result["output"]
+
+
 def test_terminal_output_transform_hook_exception_falls_back(monkeypatch, tmp_path):
     def _raise(*_args, **_kwargs):
         raise RuntimeError("boom")

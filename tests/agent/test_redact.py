@@ -114,6 +114,129 @@ class TestEnvAssignments:
         assert "SECRET_TOKEN=" in result
         assert "mypassword" not in result
 
+    def test_lowercase_code_password_assignment_unchanged(self):
+        text = "password = config.get('password')"
+        result = redact_sensitive_text(text)
+        assert result == text
+
+    def test_type_annotation_secret_name_unchanged(self):
+        text = "token: str = field(default='')"
+        result = redact_sensitive_text(text)
+        assert result == text
+
+
+class TestConfigKeyValueRedaction:
+    def test_spring_properties_password(self):
+        text = "spring.datasource.password=MySecret123"
+        result = redact_sensitive_text(text)
+        assert "spring.datasource.password=" in result
+        assert "MySecret123" not in result
+
+    def test_lowercase_env_style_password(self):
+        text = "password=hunter2"
+        result = redact_sensitive_text(text)
+        assert "password=" in result
+        assert "hunter2" not in result
+
+    def test_underscore_suffix_password_key(self):
+        text = "db_password=hunter2"
+        result = redact_sensitive_text(text)
+        assert "db_password=" in result
+        assert "hunter2" not in result
+
+    def test_properties_quoted_value(self):
+        text = "spring.datasource.password='s3cr3t-value'"
+        result = redact_sensitive_text(text)
+        assert "spring.datasource.password=" in result
+        assert "s3cr3t-value" not in result
+
+    def test_properties_quoted_value_with_parentheses(self):
+        text = 'spring.datasource.password="pa(ss)word"'
+        result = redact_sensitive_text(text)
+        assert "spring.datasource.password=" in result
+        assert "pa(ss)word" not in result
+
+    def test_properties_cipher_value_with_braces(self):
+        text = "spring.datasource.password={cipher}abc123"
+        result = redact_sensitive_text(text)
+        assert "spring.datasource.password=" in result
+        assert "{cipher}abc123" not in result
+
+    def test_dotted_camel_case_api_key(self):
+        text = "service.apiKey=opaque-secret-value"
+        result = redact_sensitive_text(text)
+        assert "service.apiKey=" in result
+        assert "opaque-secret-value" not in result
+
+    def test_dotted_camel_case_client_secret(self):
+        text = "oauth.clientSecret=opaque-secret-value"
+        result = redact_sensitive_text(text)
+        assert "oauth.clientSecret=" in result
+        assert "opaque-secret-value" not in result
+
+    def test_dotted_camel_case_auth_token(self):
+        text = "my.authToken=opaque-secret-value"
+        result = redact_sensitive_text(text)
+        assert "my.authToken=" in result
+        assert "opaque-secret-value" not in result
+
+    def test_yaml_style_password(self):
+        text = "  password: hunter2"
+        result = redact_sensitive_text(text)
+        assert "password:" in result
+        assert "hunter2" not in result
+
+    def test_yaml_list_item_password(self):
+        text = "- password: hunter2"
+        result = redact_sensitive_text(text)
+        assert "- password:" in result
+        assert "hunter2" not in result
+
+    def test_hyphenated_yaml_key(self):
+        text = "db-password: topsecret"
+        result = redact_sensitive_text(text)
+        assert "db-password:" in result
+        assert "topsecret" not in result
+
+    def test_mixed_case_dotted_key(self):
+        text = "MyApp.Configuration.Password=passw0rd"
+        result = redact_sensitive_text(text)
+        assert "MyApp.Configuration.Password=" in result
+        assert "passw0rd" not in result
+
+    def test_ini_section_with_secret_key(self):
+        text = "[database]\npassword = quoted-secret\nuser = admin"
+        result = redact_sensitive_text(text)
+        assert "[database]" in result
+        assert "password =" in result
+        assert "quoted-secret" not in result
+        assert "user = admin" in result
+
+    def test_code_file_mode_preserves_config_like_source_assignment(self):
+        text = "password = config.get('password')"
+        result = redact_sensitive_text(text, code_file=True)
+        assert result == text
+
+    def test_python_index_expression_password_unchanged(self):
+        text = 'password = os.environ["PASSWORD"]'
+        result = redact_sensitive_text(text)
+        assert result == text
+
+    def test_token_count_config_value_unchanged(self):
+        text = "token_count=42"
+        result = redact_sensitive_text(text)
+        assert result == text
+
+    def test_python_type_annotation_password_unchanged(self):
+        text = "password: str"
+        result = redact_sensitive_text(text)
+        assert result == text
+
+    def test_typescript_type_field_password_unchanged(self):
+        text = "password: string;"
+        result = redact_sensitive_text(text)
+        assert result == text
+
 
 class TestJsonFields:
     def test_json_api_key(self):
@@ -138,6 +261,12 @@ class TestAuthHeaders:
         result = redact_sensitive_text(text)
         assert "Authorization: Bearer" in result
         assert "abc123def456" not in result
+
+    def test_bearer_prefix_spacing_preserved(self):
+        text = "Authorization: Bearer mytoken123456789012345678"
+        result = redact_sensitive_text(text)
+        assert "Authorization: Bearer " in result
+        assert "mytoken12345" not in result
 
     def test_case_insensitive(self):
         text = "authorization: bearer mytoken123456789012345678"

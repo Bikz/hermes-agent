@@ -112,6 +112,90 @@ _ENV_ASSIGN_RE = re.compile(
     rf"([A-Z0-9_]{{0,50}}{_SECRET_ENV_NAMES}[A-Z0-9_]{{0,50}})\s*=\s*(['\"]?)(\S+)\2",
 )
 
+# Line-oriented config key/value patterns: properties, INI, and simple YAML.
+# Kept separate from _ENV_ASSIGN_RE so lowercase source-code assignments can
+# be filtered more carefully than shell-style env dumps.
+_CONFIG_KV_LINE_RE = re.compile(
+    r"^(?P<prefix>[ \t]*(?:-[ \t]+)?(?:export[ \t]+)?)"
+    r"(?P<key>[A-Za-z_][A-Za-z0-9_.-]{0,200})"
+    r"(?P<sep>[ \t]*[:=][ \t]*)"
+    r"(?P<value>[^\n\r]*)$",
+    re.MULTILINE,
+)
+_CONFIG_SECRET_SEGMENTS = frozenset({
+    "auth",
+    "authorization",
+    "credential",
+    "credentials",
+    "password",
+    "passwd",
+    "secret",
+    "token",
+})
+_CONFIG_SECRET_EXACT_KEYS = frozenset({
+    "access_token",
+    "api_key",
+    "apikey",
+    "auth_token",
+    "bearer",
+    "client_secret",
+    "id_token",
+    "key_material",
+    "private_key",
+    "raw_secret",
+    "refresh_token",
+    "secret_input",
+    "secret_key",
+    "secret_value",
+})
+_CONFIG_SECRET_SUFFIXES = (
+    "_api_key",
+    "_apikey",
+    "_auth",
+    "_auth_token",
+    "_client_secret",
+    "_credential",
+    "_credentials",
+    "_password",
+    "_passwd",
+    "_secret",
+    "_token",
+)
+_CONFIG_SECRET_PREFIXES = (
+    "credential_",
+    "credentials_",
+    "password_",
+    "passwd_",
+    "secret_",
+)
+_CONFIG_TYPE_NAMES = frozenset({
+    "any",
+    "bool",
+    "boolean",
+    "bytes",
+    "dict",
+    "double",
+    "float",
+    "int",
+    "integer",
+    "list",
+    "none",
+    "null",
+    "number",
+    "object",
+    "optional",
+    "path",
+    "secretstr",
+    "set",
+    "str",
+    "string",
+    "tuple",
+})
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_FORM_PAIR_FRAGMENT_RE = re.compile(r"&[A-Za-z_][A-Za-z0-9_.-]*=")
+_SOURCE_CALL_VALUE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\([^)\n\r]*\)$")
+_SOURCE_INDEX_VALUE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\[[^\]\n\r]+\]$")
+
 # JSON field patterns: "apiKey": "value", "token": "value", etc.
 _JSON_KEY_NAMES = r"(?:api_?[Kk]ey|token|secret|password|access_token|refresh_token|auth_token|bearer|secret_value|raw_secret|secret_input|key_material)"
 _JSON_FIELD_RE = re.compile(
@@ -309,6 +393,140 @@ def _redact_form_body(text: str) -> str:
     return _redact_query_string(text.strip())
 
 
+def _is_sensitive_config_key(key: str) -> bool:
+    """Return True when a config key name is secret-bearing."""
+    segments = [
+        _normalize_config_key_part(part)
+        for part in re.split(r"[.-]+", key)
+        if part
+    ]
+    normalized = "_".join(segments)
+    if normalized in _CONFIG_SECRET_EXACT_KEYS:
+        return True
+    if any(
+        part in _CONFIG_SECRET_EXACT_KEYS or part in _CONFIG_SECRET_SEGMENTS
+        for part in segments
+    ):
+        return True
+    if any(part.endswith(_CONFIG_SECRET_SUFFIXES) for part in segments):
+        return True
+    if any(part.startswith(_CONFIG_SECRET_PREFIXES) for part in segments):
+        return True
+    return "api" in segments and "key" in segments
+
+
+def _normalize_config_key_part(part: str) -> str:
+    """Normalize one dotted/hyphenated config key segment."""
+    return _CAMEL_BOUNDARY_RE.sub("_", part).replace("-", "_").lower()
+
+
+def _split_config_comment(value: str) -> tuple[str, str]:
+    """Split a trailing YAML/properties comment from an unquoted value."""
+    quote = ""
+    escaped = False
+    for i, ch in enumerate(value):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and quote:
+            escaped = True
+            continue
+        if quote:
+            if ch == quote:
+                quote = ""
+            continue
+        if ch in {"'", '"'}:
+            quote = ch
+            continue
+        if ch == "#" and i > 0 and value[i - 1].isspace():
+            return value[:i], value[i:]
+    return value, ""
+
+
+def _should_skip_config_value(value: str) -> bool:
+    """Avoid grabbing source expressions or form bodies with the config pass."""
+    stripped = value.strip()
+    if not stripped:
+        return False
+    if _FORM_PAIR_FRAGMENT_RE.search(stripped):
+        return True
+    if _looks_like_type_annotation_value(stripped):
+        return True
+    if stripped.startswith(("'", '"')):
+        return False
+    if "=>" in stripped:
+        return True
+    if _SOURCE_CALL_VALUE_RE.match(stripped) or _SOURCE_INDEX_VALUE_RE.match(stripped):
+        return True
+    return stripped.startswith(("await ", "return ", "lambda "))
+
+
+def _looks_like_type_annotation_value(value: str) -> bool:
+    """Detect simple Python/TypeScript type annotations, not config secrets."""
+    value = value.strip().rstrip(";").strip()
+    if not value:
+        return False
+    if "=" in value:
+        type_part, _, default_part = value.partition("=")
+        return (
+            _is_type_annotation(type_part)
+            and _SOURCE_CALL_VALUE_RE.match(default_part.strip()) is not None
+        )
+    return _is_type_annotation(value)
+
+
+def _is_type_annotation(value: str) -> bool:
+    """Return True for compact source type labels such as str or string[]."""
+    parts = [part.strip() for part in value.split("|")]
+    return bool(parts) and all(_is_type_annotation_part(part) for part in parts)
+
+
+def _is_type_annotation_part(value: str) -> bool:
+    value = value.strip().rstrip("?").strip()
+    while value.endswith("[]"):
+        value = value[:-2].strip()
+    value = re.sub(r"\[[^\]]*\]$", "", value).strip()
+    if "." in value:
+        value = value.rsplit(".", 1)[-1]
+    return value.lower() in _CONFIG_TYPE_NAMES
+
+
+def _is_authorization_bearer_line(key: str, value: str) -> bool:
+    """Let the dedicated Authorization header redactor preserve header shape."""
+    return key.lower() == "authorization" and value.lstrip().lower().startswith("bearer ")
+
+
+def _mask_config_value(value: str) -> str:
+    """Mask a config value while preserving quotes and trailing comments."""
+    value_part, comment = _split_config_comment(value)
+    leading = value_part[:len(value_part) - len(value_part.lstrip(" \t"))]
+    body = value_part[len(leading):]
+    trailing = body[len(body.rstrip(" \t")):]
+    body = body[:len(body) - len(trailing)] if trailing else body
+    if not body:
+        return value
+    if body[0] in {"'", '"'} and len(body) >= 2 and body[-1] == body[0]:
+        quote = body[0]
+        return f"{leading}{quote}{_mask_token(body[1:-1])}{quote}{trailing}{comment}"
+    return f"{leading}{_mask_token(body)}{trailing}{comment}"
+
+
+def _redact_config_key_values(text: str) -> str:
+    """Redact simple config-style secret assignments."""
+    def _sub(m: re.Match) -> str:
+        key = m.group("key")
+        value = m.group("value")
+        if (
+            not _is_sensitive_config_key(key)
+            or _should_skip_config_value(value)
+            or _is_authorization_bearer_line(key, value)
+        ):
+            return m.group(0)
+        return f"{m.group('prefix')}{key}{m.group('sep')}{_mask_config_value(value)}"
+
+    return _CONFIG_KV_LINE_RE.sub(_sub, text)
+
+
 def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = False) -> str:
     """Apply all redaction patterns to a block of text.
 
@@ -351,6 +569,9 @@ def redact_sensitive_text(text: str, *, force: bool = False, code_file: bool = F
                 name, quote, value = m.group(1), m.group(2), m.group(3)
                 return f"{name}={quote}{_mask_token(value)}{quote}"
             text = _ENV_ASSIGN_RE.sub(_redact_env, text)
+
+        if "=" in text or ":" in text:
+            text = _redact_config_key_values(text)
 
         # JSON fields: "apiKey": "***"  (skip for code files — false positives)
         if ":" in text and '"' in text:
